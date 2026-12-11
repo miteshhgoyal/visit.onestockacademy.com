@@ -1,0 +1,14 @@
+[
+  {
+    "label": "Online",
+    "value": "Online",
+    "active": true,
+    "order": 0
+  },
+  {
+    "label": "Offline",
+    "value": "Offline",
+    "active": true,
+    "order": 1
+  }
+]

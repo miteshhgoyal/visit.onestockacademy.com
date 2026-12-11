@@ -1,0 +1,30 @@
+{
+  "default": {
+    "paymentUrl": "",
+    "showCoupon": false,
+    "couponCode": "MAIN100",
+    "couponText": "Direct Visitor Exclusive Code:",
+    "passCouponInUrl": true
+  },
+  "online": {
+    "paymentUrl": "https://pages.razorpay.com/pl_test_online/view",
+    "showCoupon": true,
+    "couponCode": "SAVE50",
+    "couponText": "Special 50% Off Coupon:",
+    "passCouponInUrl": true
+  },
+  "offline": {
+    "paymentUrl": "",
+    "showCoupon": false,
+    "couponCode": "",
+    "couponText": "",
+    "passCouponInUrl": true
+  },
+  "bootcamp": {
+    "paymentUrl": "https://pages.razorpay.com/pl_test_dubai/view",
+    "showCoupon": true,
+    "couponCode": "DUBAI1000",
+    "couponText": "Bootcamp Cohort Grant:",
+    "passCouponInUrl": true
+  }
+}

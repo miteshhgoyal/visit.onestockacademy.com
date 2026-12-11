@@ -1,0 +1,21 @@
+
+👉 Meta Leads smoke test (cross-DB dedupe + stats + filters)
+  Seeded meta lead id=6b1bfac43692383cd0dc4e82
+  ✅ PASS: findExistingMetaLead matches by normalized phone
+  ✅ PASS: findExistingMetaLead matches by normalized email
+  ✅ PASS: findExistingMetaLead matches by leadgen_id
+  ✅ PASS: findExistingMetaLead returns null for unknown lead
+  ✅ PASS: stats totalLeads >= 1
+  ✅ PASS: stats visitedLeads >= 1
+  ✅ PASS: stats byVisitStatus present
+  ✅ PASS: stats timeSeries has 30 days
+  Stats: total=1085 visited=21 conversion=18.7%
+  ✅ PASS: stats filter by leadChannel works
+  ✅ PASS: buildMetaLeadFilterQuery builds correctly
+  ✅ PASS: filters include leadChannel
+  ✅ PASS: filters include visitStatus
+  ✅ PASS: filters include status
+  Filters: channels=["bootcamp","offline","online"] visits=["scheduled","visited"]
+  Cleaned up smoke data
+🏁 Meta Leads smoke test complete
+
