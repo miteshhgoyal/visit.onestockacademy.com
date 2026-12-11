@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { dbConnect } from "../lib/db";
 import { Lead } from "../lib/models/Lead";
 import {
@@ -7,7 +6,6 @@ import {
   TRADING_EXPERIENCE_OPTIONS,
   type LeadSource,
   type LeadStatus,
-  type CapiStatus,
 } from "../lib/lead-options";
 
 const FIRST_NAMES = [
@@ -79,15 +77,11 @@ async function main() {
     const status: LeadStatus =
       stRand < 0.40 ? "new" : stRand < 0.65 ? "contacted" : stRand < 0.80 ? "qualified" : stRand < 0.92 ? "converted" : "lost";
 
-    // CAPI status: 80% sent, 12% failed, 8% pending
-    const cRand = Math.random();
-    const capiStatus: CapiStatus =
-      cRand < 0.80 ? "sent" : cRand < 0.92 ? "failed" : "pending";
+    const fromMeta = Math.random() < 0.3;
 
     // Spread date over last 60 days with recency bias
     const ageOffset = Math.pow(Math.random(), 1.4) * sixtyDaysMs;
     const createdAt = new Date(now - ageOffset);
-    const eventId = randomUUID();
 
     const isDuplicate = Math.random() < 0.08;
     const duplicateCount = isDuplicate ? randomInt(1, 3) : 0;
@@ -110,16 +104,10 @@ async function main() {
         utm_source: source === "Online" ? "meta_ads" : source === "Offline" ? "qr_flyer" : "seminar",
         utm_medium: source === "Online" ? "cpc" : "direct",
         utm_campaign: "q4_trading_masterclass",
-        fbclid: source === "Online" ? `IwAR${randomUUID().slice(0, 20)}` : undefined,
         ip: `103.${randomInt(10, 250)}.${randomInt(1, 250)}.${randomInt(1, 250)}`,
         userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0",
       },
-      meta: {
-        eventId,
-        capiStatus,
-        capiAttempts: capiStatus === "sent" ? 1 : capiStatus === "failed" ? 3 : 0,
-        sentAt: capiStatus === "sent" ? new Date(createdAt.getTime() + 1000) : undefined,
-      },
+      fromMeta,
       status,
       notes: "[DEMO]",
       createdAt,

@@ -58,7 +58,7 @@ export function AdminShell({ children, title: _title }: { children: ReactNode; t
     <ToastProvider>
       <div className="min-h-screen bg-slate-50 dark:bg-[#080B11] text-slate-900 dark:text-white flex">
         {/* Desktop Sidebar */}
-        <aside className="hidden lg:flex w-64 flex-col border-r border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0F1420] shrink-0">
+        <aside className="hidden lg:flex w-64 flex-col border-r border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0F1420] shrink-0 sticky top-0 h-screen overflow-y-auto">
           {/* Logo */}
           <div className="h-16 px-6 flex items-center border-b border-slate-200 dark:border-white/[0.08]">
             <Link href="/admin" className="inline-flex items-center">
@@ -121,7 +121,7 @@ export function AdminShell({ children, title: _title }: { children: ReactNode; t
 
         {/* Mobile Header and Drawer */}
         <div className="flex-1 flex flex-col min-w-0">
-          <header className="lg:hidden h-14 px-4 flex items-center justify-between border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0F1420]">
+          <header className="lg:hidden sticky top-0 z-30 h-14 px-4 flex items-center justify-between border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0F1420]">
             <Link href="/admin">
               <Logo variant={isDark ? "dark" : "light"} height={26} />
             </Link>

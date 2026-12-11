@@ -4,6 +4,7 @@ import { dbConnect } from "@/lib/db";
 import { Lead, type ILead } from "@/lib/models/Lead";
 import { requireAdmin } from "@/lib/admin-auth";
 import { buildLeadFilterQuery, type LeadFilterParams } from "@/lib/lead-query";
+import { getMetaLeadLookup } from "@/lib/meta-leads";
 import { fail } from "@/lib/http";
 
 function formatIstDate(date?: Date | null): string {
@@ -32,7 +33,12 @@ function escapeCsvCell(val: unknown): string {
   return `"${str}"`;
 }
 
-const ALL_COLUMNS: { key: string; label: string; getValue: (lead: ILead) => string | number }[] = [
+type ExportLeadRow = ILead & {
+  fromMeta: boolean;
+  metaCampaign?: string | null;
+};
+
+const ALL_COLUMNS: { key: string; label: string; getValue: (lead: ExportLeadRow) => string | number }[] = [
   { key: "createdAt", label: "Date (IST)", getValue: (l) => formatIstDate(l.createdAt) },
   { key: "name", label: "Name", getValue: (l) => l.name },
   { key: "phone", label: "Phone", getValue: (l) => l.phone },
@@ -53,13 +59,13 @@ const ALL_COLUMNS: { key: string; label: string; getValue: (lead: ILead) => stri
       return src;
     },
   },
+  { key: "fromMeta", label: "From Meta", getValue: (l) => (l.fromMeta ? "Yes" : "No") },
+  { key: "metaCampaign", label: "Meta Campaign", getValue: (l) => l.metaCampaign || "" },
   { key: "status", label: "Status", getValue: (l) => l.status },
   { key: "duplicateCount", label: "Duplicates", getValue: (l) => l.duplicateCount ?? 0 },
-  { key: "capiStatus", label: "Meta Status", getValue: (l) => l.meta?.capiStatus || "pending" },
   { key: "utm_source", label: "UTM Source", getValue: (l) => l.tracking?.utm_source || "" },
   { key: "utm_medium", label: "UTM Medium", getValue: (l) => l.tracking?.utm_medium || "" },
   { key: "utm_campaign", label: "UTM Campaign", getValue: (l) => l.tracking?.utm_campaign || "" },
-  { key: "fbclid", label: "fbclid", getValue: (l) => l.tracking?.fbclid || "" },
   { key: "referrer", label: "Referrer", getValue: (l) => l.tracking?.referrer || "" },
   { key: "notes", label: "Notes", getValue: (l) => l.notes || "" },
 ];
@@ -77,6 +83,9 @@ export async function GET(req: Request) {
     const activeCols = ALL_COLUMNS.filter((c) => selectedColumns.includes(c.key));
     const columnsToRender = activeCols.length > 0 ? activeCols : ALL_COLUMNS;
 
+    const onlyFromMeta =
+      searchParams.get("fromMeta") === "true" || searchParams.get("fromMeta") === "1";
+
     const filterParams: LeadFilterParams = {
       q: searchParams.get("q") || undefined,
       source: searchParams.getAll("source").length ? searchParams.getAll("source") : searchParams.get("source") || undefined,
@@ -84,7 +93,6 @@ export async function GET(req: Request) {
       occupation: searchParams.getAll("occupation").length ? searchParams.getAll("occupation") : searchParams.get("occupation") || undefined,
       tradingCapital: searchParams.getAll("tradingCapital").length ? searchParams.getAll("tradingCapital") : searchParams.get("tradingCapital") || undefined,
       tradingExperience: searchParams.getAll("tradingExperience").length ? searchParams.getAll("tradingExperience") : searchParams.get("tradingExperience") || undefined,
-      capiStatus: searchParams.getAll("capiStatus").length ? searchParams.getAll("capiStatus") : searchParams.get("capiStatus") || undefined,
       ageMin: searchParams.get("ageMin") || undefined,
       ageMax: searchParams.get("ageMax") || undefined,
       city: searchParams.get("city") || undefined,
@@ -95,7 +103,6 @@ export async function GET(req: Request) {
     await dbConnect();
     const query = buildLeadFilterQuery(filterParams);
 
-    // Selected IDs support
     const idsParam = searchParams.get("ids");
     if (idsParam) {
       const ids = idsParam.split(",").filter((id) => isValidObjectId(id.trim()));
@@ -104,7 +111,22 @@ export async function GET(req: Request) {
       }
     }
 
-    const leads = await Lead.find(query).sort({ createdAt: -1 }).lean<ILead[]>();
+    const [rawLeads, metaLookup] = await Promise.all([
+      Lead.find(query).sort({ createdAt: -1 }).lean<ILead[]>(),
+      getMetaLeadLookup(),
+    ]);
+
+    const enriched: ExportLeadRow[] = rawLeads
+      .map((l) => {
+        const liveMatch = metaLookup.match(l.phone, l.email);
+        const isFromMeta = Boolean(l.fromMeta) || Boolean(liveMatch);
+        return {
+          ...l,
+          fromMeta: isFromMeta,
+          metaCampaign: liveMatch?.campaignName ?? l.metaMatch?.campaignName ?? null,
+        };
+      })
+      .filter((l) => (!onlyFromMeta ? true : l.fromMeta));
 
     const todayStr = new Date().toISOString().slice(0, 10);
     const sourceSuffix = typeof filterParams.source === "string" ? filterParams.source : "all";
@@ -124,7 +146,6 @@ export async function GET(req: Request) {
         width: Math.max(16, col.label.length + 4),
       }));
 
-      // Bold header styling
       worksheet.getRow(1).font = { bold: true };
       worksheet.getRow(1).fill = {
         type: "pattern",
@@ -132,7 +153,7 @@ export async function GET(req: Request) {
         fgColor: { argb: "FFF0F4FF" },
       };
 
-      for (const lead of leads) {
+      for (const lead of enriched) {
         const rowData: Record<string, any> = {};
         for (const col of columnsToRender) {
           const rawVal = col.getValue(lead);
@@ -155,7 +176,7 @@ export async function GET(req: Request) {
 
     // Default: CSV with UTF-8 BOM
     const headers = columnsToRender.map((c) => escapeCsvCell(c.label)).join(",");
-    const rows = leads.map((lead) =>
+    const rows = enriched.map((lead) =>
       columnsToRender.map((c) => escapeCsvCell(c.getValue(lead))).join(",")
     );
 

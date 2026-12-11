@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { Manrope, DM_Sans } from "next/font/google";
-import Script from "next/script";
 import "./globals.css";
 import { THEME_BOOT_SCRIPT } from "@/components/theme-mode";
 

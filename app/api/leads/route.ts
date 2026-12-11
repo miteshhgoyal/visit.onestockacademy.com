@@ -1,18 +1,18 @@
-import { after } from "next/server";
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { dbConnect } from "@/lib/db";
-import { Lead } from "@/lib/models/Lead";
+import { Lead, type ILeadTracking, type IMetaMatch } from "@/lib/models/Lead";
 import { LeadFormSchema, normalizePhone } from "@/lib/validation/lead";
 import { findExistingMetaLead } from "@/lib/meta-leads";
 import { hit } from "@/lib/rate-limit";
-import { getClientIp, getMetaCookies } from "@/lib/request";
-import { sendLeadEvent } from "@/lib/meta/capi";
-import { sha256 } from "@/lib/meta/hash";
+import { getClientIp } from "@/lib/request";
 import { sameOrigin, fail, json } from "@/lib/http";
 import { buildPaymentRedirectUrl } from "@/lib/payment-config";
 import { getActiveSourceOptions } from "@/lib/source-options";
 import { normalizeSource } from "@/lib/source";
-import type { ILeadTracking } from "@/lib/models/Lead";
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value.trim()).digest("hex");
+}
 
 function maskEmail(email: string): string {
   const [local, domain] = email.split("@");
@@ -65,7 +65,7 @@ export async function POST(req: Request) {
   // 3. Honeypot check: bots fill hidden inputs
   const rawObj = body as Record<string, unknown> | null;
   if (rawObj?.website && String(rawObj.website).trim().length > 0) {
-    // Fake success for bots (no DB write, no Meta event)
+    // Fake success for bots (no DB write)
     return json({ ok: true, success: true });
   }
 
@@ -88,25 +88,23 @@ export async function POST(req: Request) {
   const canonicalSource = normalizeSource(data.source, activeSources);
 
   const hasRawSource = rawObj && "source" in rawObj;
-  const rawSourceValue = hasRawSource && rawObj.source !== null && rawObj.source !== undefined
-    ? String(rawObj.source).trim()
-    : null;
+  const rawSourceValue =
+    hasRawSource && rawObj.source !== null && rawObj.source !== undefined
+      ? String(rawObj.source).trim()
+      : null;
 
-  // If raw source string was provided but invalid (e.g. "junk" or unlisted option)
   if (rawSourceValue !== null && rawSourceValue !== "" && !canonicalSource) {
     return fail(400, "validation_error", {
       errors: { source: "Please select a valid option" },
     });
   }
 
-  // If raw source was provided as empty string (e.g. unselected required dropdown)
   if (hasRawSource && rawSourceValue === "") {
     return fail(400, "validation_error", {
       errors: { source: "Please select what you are interested in" },
     });
   }
 
-  // Verify that non-null canonical source belongs to active options
   if (canonicalSource !== null && !activeValues.has(canonicalSource)) {
     return fail(400, "validation_error", {
       errors: { source: "Please select a valid option" },
@@ -127,83 +125,49 @@ export async function POST(req: Request) {
 
   await dbConnect();
 
-  // Extract cookies and tracking
-  const metaCookies = getMetaCookies(req);
   const userAgent = req.headers.get("user-agent") || "";
-
-  // Derive fbc if fbclid exists and no cookie was passed
-  let fbc = data.fbc || metaCookies.fbc;
-  if (!fbc && data.fbclid) {
-    fbc = `fb.1.${Date.now()}.${data.fbclid}`;
-  }
-  const fbp = data.fbp || metaCookies.fbp;
-
   const currentTracking: ILeadTracking = {
     utm_source: data.utm_source,
     utm_medium: data.utm_medium,
     utm_campaign: data.utm_campaign,
     utm_content: data.utm_content,
     utm_term: data.utm_term,
-    fbclid: data.fbclid,
-    fbp,
-    fbc,
     referrer: data.referrer,
     landingUrl: data.landingUrl,
     ip,
     userAgent,
   };
 
-  // 4. Cross-DB dedupe: check if this lead already exists in the Meta Ads
-  // leads collection (other DB, META_LEADS_DB_URI). If yes, treat the
-  // submission as a duplicate - no local lead created, no Meta Pixel/CAPI event.
+  // 4. Cross-DB check: check if this lead came from Meta Ads (other DB: meta_leads)
+  let fromMeta = false;
+  let metaMatch: IMetaMatch | undefined;
   try {
     const existingMeta = await findExistingMetaLead({
       phone: normalizedPhone,
       email: normalizedEmail,
     });
     if (existingMeta) {
+      fromMeta = true;
+      metaMatch = {
+        metaLeadId: existingMeta.id,
+        campaignName: existingMeta.campaignName,
+        adName: existingMeta.adName,
+        leadChannel: existingMeta.leadChannel,
+        createdTime: existingMeta.createdTime,
+        matchedAt: new Date(),
+      };
       console.log(
-        `[lead:meta-dedupe] Already in Meta Ads leads id=${existingMeta.id} phone=${maskPhone(
+        `[lead:meta-check] Matched Meta lead id=${existingMeta.id} phone=${maskPhone(
           normalizedPhone
         )} email=${maskEmail(normalizedEmail)}`
       );
-      const redirectUrl = buildPaymentRedirectUrl(
-        existingMeta.leadChannel || canonicalSource || undefined,
-        {
-          email: normalizedEmail,
-          phone: normalizedPhone,
-          name: existingMeta.name,
-        },
-        {
-          landingUrl: data.landingUrl,
-          activeSources,
-        }
-      );
-      return json({
-        ok: true,
-        duplicate: true,
-        isMetaLead: true,
-        message: "This lead already exists in Meta Ads leads.",
-        redirectUrl: redirectUrl || null,
-        metaLead: {
-          id: existingMeta.id,
-          name: existingMeta.name,
-          phone: existingMeta.phone,
-          email: existingMeta.email,
-          leadChannel: existingMeta.leadChannel,
-          campaignName: existingMeta.campaignName,
-          visitStatus: existingMeta.visitStatus,
-          status: existingMeta.status,
-          createdAt: existingMeta.createdTime,
-        },
-      });
     }
   } catch (err) {
-    // Fail open: if the Meta Ads DB is unreachable, continue with the local flow.
-    console.error("[lead:meta-dedupe] Meta leads check failed, continuing with local flow:", err);
+    // Fail open: if the Meta Ads DB is unreachable, continue with local flow.
+    console.error("[lead:meta-check] Meta leads check failed, continuing:", err);
   }
 
-  // 4. Deduplication: match on phone OR email within the last 24 hours
+  // 5. Deduplication within local leads: match on phone OR email within the last 24 hours
   const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
   const existingLead = await Lead.findOne({
     $or: [{ phone: normalizedPhone }, { email: normalizedEmail }],
@@ -211,24 +175,27 @@ export async function POST(req: Request) {
   });
 
   if (existingLead) {
-    // Decision 0.3 Option B (modified):
-    // Do NOT create a new lead. Do NOT fire Meta Pixel or CAPI.
-    // Keep original profile fields and original source (first touch wins).
+    const setFields: Record<string, unknown> = {
+      lastSubmittedAt: new Date(),
+      lastTracking: currentTracking,
+    };
+    if (fromMeta) {
+      setFields.fromMeta = true;
+      if (metaMatch) setFields.metaMatch = metaMatch;
+    }
+
     await Lead.updateOne(
       { _id: existingLead._id },
       {
         $inc: { duplicateCount: 1 },
-        $set: {
-          lastSubmittedAt: new Date(),
-          lastTracking: currentTracking,
-        },
+        $set: setFields,
       }
     );
 
     console.log(
       `[lead:dedupe] Lead merged for phone=${maskPhone(normalizedPhone)}, email=${maskEmail(
         normalizedEmail
-      )} (duplicateCount=${existingLead.duplicateCount + 1})`
+      )} (duplicateCount=${existingLead.duplicateCount + 1}, fromMeta=${fromMeta || existingLead.fromMeta})`
     );
 
     const redirectUrl = buildPaymentRedirectUrl(
@@ -247,13 +214,13 @@ export async function POST(req: Request) {
     return json({
       ok: true,
       duplicate: true,
+      fromMeta: Boolean(fromMeta || existingLead.fromMeta),
       message: "Submission received.",
       redirectUrl: redirectUrl || null,
     });
   }
 
-  // 5. New lead creation
-  const eventId = randomUUID();
+  // 6. New lead creation
   const newLead = await Lead.create({
     name: data.name,
     email: normalizedEmail,
@@ -268,36 +235,17 @@ export async function POST(req: Request) {
     consentAt: new Date(),
     tracking: currentTracking,
     duplicateCount: 0,
-    meta: {
-      eventId,
-      capiStatus: "pending" as const,
-      capiAttempts: 0,
-    },
+    fromMeta,
+    ...(metaMatch ? { metaMatch } : {}),
     status: "new" as const,
     notes: "",
   });
 
   console.log(
-    `[lead:new] Lead created id=${newLead._id} source=${newLead.source} phone=${maskPhone(
+    `[lead:new] Lead created id=${newLead._id} source=${newLead.source} fromMeta=${fromMeta} phone=${maskPhone(
       normalizedPhone
-    )} email=${maskEmail(normalizedEmail)} eventId=${eventId}`
+    )} email=${maskEmail(normalizedEmail)}`
   );
-
-  // 6. Non-blocking CAPI dispatch using after() so the user response is immediate
-  const dispatchCapi = async () => {
-    try {
-      await sendLeadEvent(newLead);
-    } catch (err) {
-      console.error("[CAPI:background] Unexpected error during sendLeadEvent:", err);
-    }
-  };
-
-  try {
-    after(dispatchCapi);
-  } catch {
-    // Outside Next.js request scope (e.g. testing script)
-    void dispatchCapi();
-  }
 
   const redirectUrl = buildPaymentRedirectUrl(
     newLead.source,
@@ -312,12 +260,11 @@ export async function POST(req: Request) {
     }
   );
 
-  // Respond immediately with eventId so browser Pixel can match it
   return json(
     {
       ok: true,
       duplicate: false,
-      eventId,
+      fromMeta,
       source: newLead.source,
       leadId: newLead._id,
       redirectUrl: redirectUrl || null,

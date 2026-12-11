@@ -7,9 +7,7 @@ import {
   TRADING_CAPITAL_OPTIONS,
   TRADING_EXPERIENCE_OPTIONS,
   LEAD_STATUS_OPTIONS,
-  CAPI_STATUS_OPTIONS,
   type LeadStatus,
-  type CapiStatus,
 } from "@/lib/lead-options";
 import { Button, Card } from "@/components/admin/AdminPrimitives";
 import { Drawer } from "@/components/admin/Drawer";
@@ -26,7 +24,6 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
-  Send,
 } from "lucide-react";
 
 interface LeadItem {
@@ -50,21 +47,19 @@ interface LeadItem {
     utm_campaign?: string;
     utm_content?: string;
     utm_term?: string;
-    fbclid?: string;
-    fbp?: string;
-    fbc?: string;
     referrer?: string;
     landingUrl?: string;
     ip?: string;
     userAgent?: string;
   };
   lastTracking?: Record<string, unknown>;
-  meta: {
-    eventId: string;
-    capiStatus: CapiStatus;
-    capiResponse?: unknown;
-    capiAttempts: number;
-    sentAt?: string;
+  fromMeta: boolean;
+  metaMatch?: {
+    metaLeadId?: string;
+    campaignName?: string | null;
+    adName?: string | null;
+    leadChannel?: string | null;
+    createdTime?: string | null;
   };
   status: LeadStatus;
   notes?: string;
@@ -103,25 +98,17 @@ function statusBadge(status: LeadStatus) {
   }
 }
 
-function capiBadge(capiStatus: CapiStatus) {
-  switch (capiStatus) {
-    case "sent":
-      return "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20";
-    case "failed":
-      return "bg-red-500/10 text-danger border-red-500/20";
-    case "pending":
-      return "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20";
-    case "skipped":
-      return "bg-gray-500/10 text-gray-500 border-gray-500/20";
-  }
-}
-
 export default function LeadsPage() {
   const searchParams = useSearchParams();
   const { showToast } = useToast();
 
   const [leads, setLeads] = useState<LeadItem[]>([]);
   const [totalLeads, setTotalLeads] = useState(0);
+  const [counts, setCounts] = useState<{ all: number; fromMeta: number; nonMeta: number }>({
+    all: 0,
+    fromMeta: 0,
+    nonMeta: 0,
+  });
   const [page, setPage] = useState(1);
   const [limit] = useState(25);
   const [totalPages, setTotalPages] = useState(1);
@@ -134,7 +121,9 @@ export default function LeadsPage() {
   const [occupationFilter, setOccupationFilter] = useState(searchParams.get("occupation") || "all");
   const [capitalFilter, setCapitalFilter] = useState(searchParams.get("tradingCapital") || "all");
   const [experienceFilter, setExperienceFilter] = useState(searchParams.get("tradingExperience") || "all");
-  const [capiFilter, setCapiFilter] = useState(searchParams.get("capiStatus") || "all");
+  const [onlyFromMeta, setOnlyFromMeta] = useState(
+    searchParams.get("fromMeta") === "true" || searchParams.get("fromMeta") === "1"
+  );
   const [datePreset, setDatePreset] = useState("all");
   const [fromDate, setFromDate] = useState(searchParams.get("from") || "");
   const [toDate, setToDate] = useState(searchParams.get("to") || "");
@@ -148,7 +137,6 @@ export default function LeadsPage() {
   const [editStatus, setEditStatus] = useState<LeadStatus>("new");
   const [editNotes, setEditNotes] = useState("");
   const [savingNotes, setSavingNotes] = useState(false);
-  const [resendingMeta, setResendingMeta] = useState(false);
 
   // Deletion confirm
   const [deleteTarget, setDeleteTarget] = useState<LeadItem | null>(null);
@@ -168,13 +156,13 @@ export default function LeadsPage() {
     tradingCapital: true,
     tradingExperience: true,
     source: true,
+    fromMeta: true,
+    metaCampaign: true,
     status: true,
     duplicateCount: true,
-    capiStatus: true,
     utm_source: true,
     utm_medium: true,
     utm_campaign: true,
-    fbclid: true,
     notes: true,
   });
 
@@ -192,7 +180,7 @@ export default function LeadsPage() {
       if (occupationFilter !== "all") q.set("occupation", occupationFilter);
       if (capitalFilter !== "all") q.set("tradingCapital", capitalFilter);
       if (experienceFilter !== "all") q.set("tradingExperience", experienceFilter);
-      if (capiFilter !== "all") q.set("capiStatus", capiFilter);
+      if (onlyFromMeta) q.set("fromMeta", "true");
       if (fromDate) q.set("from", fromDate);
       if (toDate) q.set("to", toDate);
 
@@ -202,6 +190,9 @@ export default function LeadsPage() {
         setLeads(data.leads || []);
         setTotalLeads(data.pagination?.total || 0);
         setTotalPages(data.pagination?.totalPages || 1);
+        if (data.counts) {
+          setCounts(data.counts);
+        }
       }
     } catch (e) {
       console.error("Failed to fetch leads:", e);
@@ -218,7 +209,7 @@ export default function LeadsPage() {
     occupationFilter,
     capitalFilter,
     experienceFilter,
-    capiFilter,
+    onlyFromMeta,
     fromDate,
     toDate,
     showToast,
@@ -259,7 +250,7 @@ export default function LeadsPage() {
     setOccupationFilter("all");
     setCapitalFilter("all");
     setExperienceFilter("all");
-    setCapiFilter("all");
+    setOnlyFromMeta(false);
     setDatePreset("all");
     setFromDate("");
     setToDate("");
@@ -297,39 +288,6 @@ export default function LeadsPage() {
       showToast("Error updating lead", "error");
     } finally {
       setSavingNotes(false);
-    }
-  };
-
-  // Resend to Meta
-  const handleResendMeta = async () => {
-    if (!activeLead) return;
-    setResendingMeta(true);
-    try {
-      const res = await fetch(`/api/admin/leads/${activeLead._id}/resend-meta?force=1`, {
-        method: "POST",
-      });
-      const data = await res.json();
-      if (data.ok) {
-        showToast(`Meta CAPI event dispatched (${data.capiStatus})`, "success");
-        setLeads((prev) =>
-          prev.map((l) =>
-            l._id === activeLead._id
-              ? { ...l, meta: { ...l.meta, capiStatus: data.capiStatus, capiAttempts: data.attempts } }
-              : l
-          )
-        );
-        setActiveLead((prev) =>
-          prev
-            ? { ...prev, meta: { ...prev.meta, capiStatus: data.capiStatus, capiAttempts: data.attempts } }
-            : null
-        );
-      } else {
-        showToast("Failed to dispatch Meta event", "error");
-      }
-    } catch {
-      showToast("Error communicating with server", "error");
-    } finally {
-      setResendingMeta(false);
     }
   };
 
@@ -404,7 +362,7 @@ export default function LeadsPage() {
     if (occupationFilter !== "all") q.set("occupation", occupationFilter);
     if (capitalFilter !== "all") q.set("tradingCapital", capitalFilter);
     if (experienceFilter !== "all") q.set("tradingExperience", experienceFilter);
-    if (capiFilter !== "all") q.set("capiStatus", capiFilter);
+    if (onlyFromMeta) q.set("fromMeta", "true");
     if (fromDate) q.set("from", fromDate);
     if (toDate) q.set("to", toDate);
 
@@ -447,7 +405,11 @@ export default function LeadsPage() {
             Captured Leads
           </h1>
           <p className="mt-1 text-xs text-textMutedLight dark:text-textMutedDark">
-            {totalLeads.toLocaleString()} total registrations · Click a row to inspect attribution and CRM details
+            {counts.all.toLocaleString()} total registrations ·{" "}
+            <span className="font-semibold text-blue-600 dark:text-blue-400">
+              {counts.fromMeta.toLocaleString()} from Meta
+            </span>{" "}
+            · Click a row to inspect attribution and CRM details
           </p>
         </div>
 
@@ -520,20 +482,30 @@ export default function LeadsPage() {
             ))}
           </select>
 
-          {/* Meta CAPI Status Filter */}
-          <select
-            value={capiFilter}
-            onChange={(e) => {
-              setCapiFilter(e.target.value);
-              setPage(1);
-            }}
-            className="h-10 px-3 rounded-md border border-dividerLight dark:border-dividerDark bg-white dark:bg-black text-xs text-textDark dark:text-white outline-none focus:border-primary"
+          {/* Only From Meta Checkbox Filter */}
+          <label
+            className={`h-10 px-3 rounded-md border flex items-center justify-between gap-2 cursor-pointer select-none transition text-xs ${
+              onlyFromMeta
+                ? "border-[#2350E0] bg-[#2350E0]/10 text-[#2350E0] dark:text-[#60A5FA] font-semibold"
+                : "border-dividerLight dark:border-dividerDark bg-white dark:bg-black text-textDark dark:text-white hover:border-primary/50"
+            }`}
           >
-            <option value="all">All Meta CAPI States</option>
-            {CAPI_STATUS_OPTIONS.map((c) => (
-              <option key={c} value={c}>{c.toUpperCase()}</option>
-            ))}
-          </select>
+            <span className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={onlyFromMeta}
+                onChange={(e) => {
+                  setOnlyFromMeta(e.target.checked);
+                  setPage(1);
+                }}
+                className="size-4 rounded accent-primary cursor-pointer"
+              />
+              <span>Only From Meta</span>
+            </span>
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-500/15 text-blue-600 dark:text-blue-400">
+              {counts.fromMeta.toLocaleString()}
+            </span>
+          </label>
         </div>
 
         {/* Secondary Filters: Occupation, Capital, Experience, Date presets */}
@@ -610,7 +582,7 @@ export default function LeadsPage() {
               occupationFilter !== "all" ||
               capitalFilter !== "all" ||
               experienceFilter !== "all" ||
-              capiFilter !== "all" ||
+              onlyFromMeta ||
               datePreset !== "all") && (
               <button
                 type="button"
@@ -677,7 +649,7 @@ export default function LeadsPage() {
                 <th className="py-3 px-4">Capital / Experience</th>
                 <th className="py-3 px-4">Source</th>
                 <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4">Meta CAPI</th>
+                <th className="py-3 px-4">From Meta</th>
                 <th className="py-3 px-4">Date</th>
               </tr>
             </thead>
@@ -816,11 +788,24 @@ export default function LeadsPage() {
                         </select>
                       </td>
 
-                      {/* Meta CAPI */}
+                      {/* From Meta */}
                       <td className="py-3 px-4">
-                        <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${capiBadge(lead.meta?.capiStatus || "pending")}`}>
-                          {lead.meta?.capiStatus || "pending"}
-                        </span>
+                        {lead.fromMeta ? (
+                          <span
+                            title={
+                              lead.metaMatch?.campaignName
+                                ? `Campaign: ${lead.metaMatch.campaignName}`
+                                : "Matched in Meta Ads DB"
+                            }
+                            className="inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase border bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20"
+                          >
+                            Meta
+                          </span>
+                        ) : (
+                          <span className="inline-block px-2 py-0.5 rounded text-[10px] font-semibold uppercase border bg-gray-500/10 text-gray-500 dark:text-gray-400 border-gray-500/20">
+                            No
+                          </span>
+                        )}
                       </td>
 
                       {/* Date */}
@@ -949,32 +934,59 @@ export default function LeadsPage() {
               </div>
             </div>
 
-            {/* Meta Conversions API (CAPI) Status */}
+            {/* Meta Ads Origin (Cross-DB Check) */}
             <div className="p-4 rounded-lg border border-dividerLight dark:border-dividerDark space-y-2">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-textDark dark:text-white">Meta CAPI Status</span>
-                <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${capiBadge(activeLead.meta?.capiStatus || "pending")}`}>
-                  {activeLead.meta?.capiStatus || "pending"}
+                <span className="font-semibold text-textDark dark:text-white">Came From Meta Ads</span>
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${
+                    activeLead.fromMeta
+                      ? "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20"
+                      : "bg-gray-500/10 text-gray-500 border-gray-500/20"
+                  }`}
+                >
+                  {activeLead.fromMeta ? "Yes · Meta Lead" : "No"}
                 </span>
               </div>
-              <div className="text-[11px] text-textMutedLight space-y-1">
-                <div>Event ID: <code className="font-mono text-textDark dark:text-white">{activeLead.meta?.eventId}</code></div>
-                <div>Attempts: {activeLead.meta?.capiAttempts || 0}</div>
-                {activeLead.meta?.sentAt && <div>Sent at: {new Date(activeLead.meta.sentAt).toLocaleString("en-IN")}</div>}
-              </div>
-
-              {/* Resend button */}
-              <div className="pt-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  loading={resendingMeta}
-                  onClick={handleResendMeta}
-                  icon={<Send className="size-3" />}
-                >
-                  Resend to Meta CAPI
-                </Button>
-              </div>
+              {activeLead.fromMeta && activeLead.metaMatch ? (
+                <div className="text-[11px] text-textMutedLight space-y-1 pt-1">
+                  {activeLead.metaMatch.campaignName && (
+                    <div>
+                      Campaign:{" "}
+                      <span className="text-textDark dark:text-white font-medium">
+                        {activeLead.metaMatch.campaignName}
+                      </span>
+                    </div>
+                  )}
+                  {activeLead.metaMatch.adName && (
+                    <div>
+                      Ad:{" "}
+                      <span className="text-textDark dark:text-white font-medium">
+                        {activeLead.metaMatch.adName}
+                      </span>
+                    </div>
+                  )}
+                  {activeLead.metaMatch.leadChannel && (
+                    <div>
+                      Channel:{" "}
+                      <span className="text-textDark dark:text-white uppercase font-semibold">
+                        {activeLead.metaMatch.leadChannel}
+                      </span>
+                    </div>
+                  )}
+                  {activeLead.metaMatch.createdTime && (
+                    <div>
+                      Meta Created: {new Date(activeLead.metaMatch.createdTime).toLocaleString("en-IN")}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <p className="text-[11px] text-textMutedLight">
+                  {activeLead.fromMeta
+                    ? "Matched against the Meta Ads leads database."
+                    : "No matching record found in the Meta Ads leads database."}
+                </p>
+              )}
             </div>
 
             {/* Deduplication & Last Touch Tracking */}
@@ -994,9 +1006,8 @@ export default function LeadsPage() {
                 <div>UTM Source: <span className="text-textDark dark:text-white font-mono">{activeLead.tracking?.utm_source || "—"}</span></div>
                 <div>UTM Medium: <span className="text-textDark dark:text-white font-mono">{activeLead.tracking?.utm_medium || "—"}</span></div>
                 <div>UTM Campaign: <span className="text-textDark dark:text-white font-mono">{activeLead.tracking?.utm_campaign || "—"}</span></div>
-                <div>fbclid: <span className="text-textDark dark:text-white font-mono">{activeLead.tracking?.fbclid ? "Captured" : "—"}</span></div>
                 <div>IP: <span className="font-mono">{activeLead.tracking?.ip || "—"}</span></div>
-                <div>Referrer: <span className="truncate block font-mono">{activeLead.tracking?.referrer || "Direct"}</span></div>
+                <div className="col-span-2">Referrer: <span className="truncate block font-mono">{activeLead.tracking?.referrer || "Direct"}</span></div>
               </div>
             </div>
 

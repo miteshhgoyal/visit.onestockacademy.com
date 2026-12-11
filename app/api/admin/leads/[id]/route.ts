@@ -3,6 +3,7 @@ import { dbConnect } from "@/lib/db";
 import { Lead } from "@/lib/models/Lead";
 import { requireAdmin } from "@/lib/admin-auth";
 import { LEAD_STATUS_OPTIONS, type LeadStatus } from "@/lib/lead-options";
+import { getMetaLeadLookup } from "@/lib/meta-leads";
 import { fail, json } from "@/lib/http";
 
 export async function GET(req: Request, props: { params: Promise<{ id: string }> }) {
@@ -16,16 +17,24 @@ export async function GET(req: Request, props: { params: Promise<{ id: string }>
     }
 
     await dbConnect();
-    const lead = await Lead.findById(id).lean();
+    const [lead, metaLookup] = await Promise.all([
+      Lead.findById(id).lean(),
+      getMetaLeadLookup(),
+    ]);
     if (!lead) {
       return fail(404, "not_found", { message: "Lead not found" });
     }
+
+    const liveMatch = metaLookup.match(lead.phone, lead.email);
+    const fromMeta = Boolean(lead.fromMeta) || Boolean(liveMatch);
 
     return json({
       ok: true,
       lead: {
         ...lead,
         _id: lead._id.toString(),
+        fromMeta,
+        metaMatch: liveMatch ?? lead.metaMatch,
         createdAt: lead.createdAt.toISOString(),
         updatedAt: lead.updatedAt.toISOString(),
         consentAt: lead.consentAt ? lead.consentAt.toISOString() : undefined,

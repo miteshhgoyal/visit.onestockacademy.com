@@ -8,11 +8,6 @@ const serverEnvSchema = z.object({
   ADMIN_EMAILS: z.string().optional(),
   SESSION_SECRET: z.string().min(32, "SESSION_SECRET must be at least 32 characters"),
   NEXT_PUBLIC_SITE_URL: z.string().url().default("https://visit.onestockacademy.com"),
-  NEXT_PUBLIC_META_PIXEL_ID: z.string().optional().default(""),
-  META_PIXEL_ID: z.string().optional().default(""),
-  META_ACCESS_TOKEN: z.string().optional().default(""),
-  META_API_VERSION: z.string().default("v27.0"),
-  META_TEST_EVENT_CODE: z.string().optional(),
   /** Dedicated MongoDB URI for the Meta Ads leads database (other DB). Falls back to MONGODB_URI when unset. */
   META_LEADS_DB_URI: z.string().optional().default(""),
 });
@@ -32,11 +27,6 @@ export function getServerEnv(): ServerEnv {
     ADMIN_EMAILS: process.env.ADMIN_EMAILS,
     SESSION_SECRET: process.env.SESSION_SECRET,
     NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL || "https://visit.onestockacademy.com",
-    NEXT_PUBLIC_META_PIXEL_ID: process.env.NEXT_PUBLIC_META_PIXEL_ID || process.env.META_PIXEL_ID || "",
-    META_PIXEL_ID: process.env.META_PIXEL_ID || process.env.NEXT_PUBLIC_META_PIXEL_ID || "",
-    META_ACCESS_TOKEN: process.env.META_ACCESS_TOKEN || "",
-    META_API_VERSION: process.env.META_API_VERSION || "v27.0",
-    META_TEST_EVENT_CODE: process.env.META_TEST_EVENT_CODE,
     META_LEADS_DB_URI: process.env.META_LEADS_DB_URI || "",
   });
 

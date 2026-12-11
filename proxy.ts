@@ -50,15 +50,15 @@ function applySecurityHeaders(res: NextResponse, pathname: string) {
     res.headers.set("X-Robots-Tag", "noindex, nofollow");
   }
 
-  // Content Security Policy allowing Meta Pixel scripts and connections
+  // Content Security Policy
   const csp = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://connect.facebook.net https://*.facebook.com",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https://*.facebook.com https://*.fbcdn.net https://www.facebook.com",
-    "connect-src 'self' https://connect.facebook.net https://*.facebook.com https://graph.facebook.com",
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
     "font-src 'self' data:",
-    "frame-src 'self' https://*.facebook.com",
+    "frame-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
   ].join("; ");

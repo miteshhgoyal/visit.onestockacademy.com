@@ -22,7 +22,8 @@ interface StatsData {
     last30DaysLeads: number;
     filteredTotal: number;
     conversionRate: number;
-    capiSuccessRate: number;
+    fromMetaCount: number;
+    fromMetaRate: number;
     totalDuplicates: number;
     avgAge: number;
     medianAge: number;
@@ -65,6 +66,7 @@ export default function AdminDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [dateRange, setDateRange] = useState("30d");
   const [sourceFilter, setSourceFilter] = useState("all");
+  const [onlyFromMeta, setOnlyFromMeta] = useState(false);
 
   const fetchStats = useCallback(async () => {
     setLoading(true);
@@ -89,6 +91,9 @@ export default function AdminDashboardPage() {
       if (sourceFilter !== "all") {
         q.set("source", sourceFilter);
       }
+      if (onlyFromMeta) {
+        q.set("fromMeta", "true");
+      }
 
       const res = await fetch(`/api/admin/stats?${q.toString()}`);
       const json = await res.json();
@@ -100,7 +105,7 @@ export default function AdminDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [dateRange, sourceFilter]);
+  }, [dateRange, sourceFilter, onlyFromMeta]);
 
   useEffect(() => {
     fetchStats();
@@ -121,6 +126,16 @@ export default function AdminDashboardPage() {
 
         {/* Filters */}
         <div className="flex flex-wrap items-center gap-3">
+          <label className="h-9 px-3 rounded-md border border-dividerLight dark:border-dividerDark bg-white dark:bg-black text-xs text-textDark dark:text-white flex items-center gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={onlyFromMeta}
+              onChange={(e) => setOnlyFromMeta(e.target.checked)}
+              className="size-3.5 rounded accent-primary cursor-pointer"
+            />
+            <span>Only From Meta</span>
+          </label>
+
           <select
             value={sourceFilter}
             onChange={(e) => setSourceFilter(e.target.value)}
@@ -200,11 +215,13 @@ export default function AdminDashboardPage() {
         </Card>
 
         <Card className="p-4">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-textMutedLight">Meta CAPI Health</span>
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-textMutedLight">From Meta Leads</span>
           <div className="mt-2 text-2xl font-bold text-primary">
-            {loading ? "..." : `${data?.kpis.capiSuccessRate ?? 0}%`}
+            {loading ? "..." : (data?.kpis.fromMetaCount ?? 0).toLocaleString()}
           </div>
-          <span className="mt-1 block text-[10px] text-textMutedLight">Server delivery rate</span>
+          <span className="mt-1 block text-[10px] text-textMutedLight">
+            {loading ? "Checking Meta DB..." : `${data?.kpis.fromMetaRate ?? 0}% matched in Meta DB`}
+          </span>
         </Card>
 
         <Card className="p-4">

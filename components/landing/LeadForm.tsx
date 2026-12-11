@@ -22,12 +22,6 @@ import { Confetti } from "./Confetti";
 import { ArrowRight, CheckCircle2, Lock, ShieldCheck, Loader2, ChevronDown, Tag } from "lucide-react";
 import type { CoursePaymentConfig } from "@/lib/payment-config";
 
-declare global {
-  interface Window {
-    fbq?: (action: string, eventName: string, params?: Record<string, unknown>, options?: { eventID?: string }) => void;
-  }
-}
-
 interface LeadFormProps {
   className?: string;
   initialSource?: string | null;
@@ -73,7 +67,6 @@ export function LeadForm({
     utm_campaign?: string;
     utm_content?: string;
     utm_term?: string;
-    fbclid?: string;
     referrer?: string;
     landingUrl?: string;
   }>({});
@@ -163,7 +156,6 @@ export function LeadForm({
       const utm_campaign = params.get("utm_campaign") || sessionStorage.getItem("osa_utm_campaign") || undefined;
       const utm_content = params.get("utm_content") || sessionStorage.getItem("osa_utm_content") || undefined;
       const utm_term = params.get("utm_term") || sessionStorage.getItem("osa_utm_term") || undefined;
-      const fbclid = params.get("fbclid") || sessionStorage.getItem("osa_fbclid") || undefined;
       const referrer = document.referrer || sessionStorage.getItem("osa_referrer") || undefined;
       const landingUrl = window.location.href;
 
@@ -172,7 +164,6 @@ export function LeadForm({
       if (utm_campaign) sessionStorage.setItem("osa_utm_campaign", utm_campaign);
       if (utm_content) sessionStorage.setItem("osa_utm_content", utm_content);
       if (utm_term) sessionStorage.setItem("osa_utm_term", utm_term);
-      if (fbclid) sessionStorage.setItem("osa_fbclid", fbclid);
       if (referrer) sessionStorage.setItem("osa_referrer", referrer);
 
       setTrackingData({
@@ -181,7 +172,6 @@ export function LeadForm({
         utm_campaign,
         utm_content,
         utm_term,
-        fbclid,
         referrer,
         landingUrl,
       });
@@ -222,22 +212,6 @@ export function LeadForm({
       return;
     }
 
-    // Read client cookies for Meta attribution
-    let fbp: string | undefined;
-    let fbc: string | undefined;
-    try {
-      const matchFbp = document.cookie.match(/_fbp=([^;]+)/);
-      if (matchFbp) fbp = matchFbp[1];
-      const matchFbc = document.cookie.match(/_fbc=([^;]+)/);
-      if (matchFbc) fbc = matchFbc[1];
-    } catch {
-      /* ignore */
-    }
-
-    if (!fbc && trackingData.fbclid) {
-      fbc = `fb.1.${Date.now()}.${trackingData.fbclid}`;
-    }
-
     const payload = {
       name: name.trim(),
       email: email.trim().toLowerCase(),
@@ -255,8 +229,6 @@ export function LeadForm({
       landingUrl:
         trackingData.landingUrl ||
         (typeof window !== "undefined" ? window.location.href : undefined),
-      fbp,
-      fbc,
     };
 
     const parsed = LeadFormSchema.safeParse(payload);
@@ -293,27 +265,6 @@ export function LeadForm({
           }
           isSubmittingRef.current = false;
           return;
-        }
-
-        // Meta Pixel tracking: Fire ONLY if not a duplicate
-        if (!data.duplicate && data.eventId) {
-          try {
-            if (typeof window !== "undefined" && window.fbq) {
-              window.fbq(
-                "track",
-                "Lead",
-                {
-                  lead_source: leadSource ? leadSource.toLowerCase() : "unknown",
-                  occupation: payload.occupation,
-                  trading_experience: payload.tradingExperience,
-                  trading_capital: payload.tradingCapital,
-                },
-                { eventID: data.eventId }
-              );
-            }
-          } catch (pixelErr) {
-            console.warn("[MetaPixel] Failed to fire Lead event:", pixelErr);
-          }
         }
 
         // Instant redirect if payment link is configured

@@ -4,12 +4,10 @@ import {
   TRADING_CAPITAL_OPTIONS,
   TRADING_EXPERIENCE_OPTIONS,
   LEAD_STATUS_OPTIONS,
-  CAPI_STATUS_OPTIONS,
   type Occupation,
   type TradingCapital,
   type TradingExperience,
   type LeadStatus,
-  type CapiStatus,
 } from "../lead-options";
 
 export interface ILeadTracking {
@@ -18,21 +16,19 @@ export interface ILeadTracking {
   utm_campaign?: string;
   utm_content?: string;
   utm_term?: string;
-  fbclid?: string;
-  fbp?: string;
-  fbc?: string;
   referrer?: string;
   landingUrl?: string;
   ip?: string;
   userAgent?: string;
 }
 
-export interface ILeadMeta {
-  eventId: string;
-  capiStatus: CapiStatus;
-  capiResponse?: unknown;
-  capiAttempts: number;
-  sentAt?: Date;
+export interface IMetaMatch {
+  metaLeadId?: string;
+  campaignName?: string | null;
+  adName?: string | null;
+  leadChannel?: string | null;
+  createdTime?: Date | null;
+  matchedAt?: Date;
 }
 
 export interface ILead {
@@ -52,7 +48,8 @@ export interface ILead {
   lastTracking?: ILeadTracking;
   duplicateCount: number;
   lastSubmittedAt?: Date;
-  meta: ILeadMeta;
+  fromMeta: boolean;
+  metaMatch?: IMetaMatch;
   status: LeadStatus;
   notes: string;
   createdAt: Date;
@@ -66,9 +63,6 @@ const trackingSchema = new Schema<ILeadTracking>(
     utm_campaign: { type: String, trim: true },
     utm_content: { type: String, trim: true },
     utm_term: { type: String, trim: true },
-    fbclid: { type: String, trim: true },
-    fbp: { type: String, trim: true },
-    fbc: { type: String, trim: true },
     referrer: { type: String, trim: true },
     landingUrl: { type: String, trim: true },
     ip: { type: String, trim: true },
@@ -77,18 +71,14 @@ const trackingSchema = new Schema<ILeadTracking>(
   { _id: false }
 );
 
-const metaSchema = new Schema<ILeadMeta>(
+const metaMatchSchema = new Schema<IMetaMatch>(
   {
-    eventId: { type: String, required: true },
-    capiStatus: {
-      type: String,
-      enum: CAPI_STATUS_OPTIONS,
-      default: "pending",
-      index: true,
-    },
-    capiResponse: { type: Schema.Types.Mixed },
-    capiAttempts: { type: Number, default: 0 },
-    sentAt: { type: Date },
+    metaLeadId: { type: String, trim: true },
+    campaignName: { type: String, trim: true, default: null },
+    adName: { type: String, trim: true, default: null },
+    leadChannel: { type: String, trim: true, default: null },
+    createdTime: { type: Date, default: null },
+    matchedAt: { type: Date },
   },
   { _id: false }
 );
@@ -128,7 +118,8 @@ const leadSchema = new Schema<ILead>(
     lastTracking: { type: trackingSchema },
     duplicateCount: { type: Number, default: 0 },
     lastSubmittedAt: { type: Date },
-    meta: { type: metaSchema, required: true },
+    fromMeta: { type: Boolean, default: false, index: true },
+    metaMatch: { type: metaMatchSchema },
     status: {
       type: String,
       enum: LEAD_STATUS_OPTIONS,

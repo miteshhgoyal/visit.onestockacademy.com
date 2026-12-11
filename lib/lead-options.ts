@@ -43,15 +43,6 @@ export const LEAD_STATUS_OPTIONS = [
 
 export type LeadStatus = (typeof LEAD_STATUS_OPTIONS)[number];
 
-export const CAPI_STATUS_OPTIONS = [
-  "pending",
-  "sent",
-  "failed",
-  "skipped",
-] as const;
-
-export type CapiStatus = (typeof CAPI_STATUS_OPTIONS)[number];
-
 export const AGE_BUCKETS = [
   "16-20",
   "21-25",

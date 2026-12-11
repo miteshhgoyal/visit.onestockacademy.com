@@ -4,6 +4,7 @@ import { Lead } from "@/lib/models/Lead";
 import { requireAdmin } from "@/lib/admin-auth";
 import { buildLeadFilterQuery, type LeadFilterParams } from "@/lib/lead-query";
 import { LEAD_STATUS_OPTIONS, type LeadStatus } from "@/lib/lead-options";
+import { getMetaLeadLookup } from "@/lib/meta-leads";
 import { fail, json } from "@/lib/http";
 
 export async function GET(req: Request) {
@@ -14,6 +15,8 @@ export async function GET(req: Request) {
     const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10));
     const limit = Math.min(100, Math.max(1, parseInt(searchParams.get("limit") || "25", 10)));
     const skip = (page - 1) * limit;
+    const onlyFromMeta =
+      searchParams.get("fromMeta") === "true" || searchParams.get("fromMeta") === "1";
 
     const filterParams: LeadFilterParams = {
       q: searchParams.get("q") || undefined,
@@ -22,7 +25,6 @@ export async function GET(req: Request) {
       occupation: searchParams.getAll("occupation").length ? searchParams.getAll("occupation") : searchParams.get("occupation") || undefined,
       tradingCapital: searchParams.getAll("tradingCapital").length ? searchParams.getAll("tradingCapital") : searchParams.get("tradingCapital") || undefined,
       tradingExperience: searchParams.getAll("tradingExperience").length ? searchParams.getAll("tradingExperience") : searchParams.get("tradingExperience") || undefined,
-      capiStatus: searchParams.getAll("capiStatus").length ? searchParams.getAll("capiStatus") : searchParams.get("capiStatus") || undefined,
       ageMin: searchParams.get("ageMin") || undefined,
       ageMax: searchParams.get("ageMax") || undefined,
       city: searchParams.get("city") || undefined,
@@ -30,9 +32,8 @@ export async function GET(req: Request) {
       to: searchParams.get("to") || undefined,
     };
 
-    const query = buildLeadFilterQuery(filterParams);
+    const baseQuery = buildLeadFilterQuery(filterParams);
 
-    // Sorting (safeguard against non-indexed arbitrary keys)
     const allowedSortFields = new Set([
       "createdAt",
       "name",
@@ -42,7 +43,7 @@ export async function GET(req: Request) {
       "city",
       "source",
       "status",
-      "meta.capiStatus",
+      "fromMeta",
     ]);
     const requestedSort = searchParams.get("sortField") || "createdAt";
     const sortField = allowedSortFields.has(requestedSort) ? requestedSort : "createdAt";
@@ -50,28 +51,81 @@ export async function GET(req: Request) {
     const sort = { [sortField]: sortOrder } as Record<string, 1 | -1>;
 
     await dbConnect();
-    const [leads, total] = await Promise.all([
-      Lead.find(query).sort(sort).skip(skip).limit(limit).lean(),
-      Lead.countDocuments(query),
+    const [metaLookup, allStubs, rawPageLeads] = await Promise.all([
+      getMetaLeadLookup(),
+      Lead.find(baseQuery, { _id: 1, phone: 1, email: 1, fromMeta: 1 }).lean(),
+      onlyFromMeta
+        ? Promise.resolve(null)
+        : Lead.find(baseQuery).sort(sort).skip(skip).limit(limit).lean(),
     ]);
 
-    const formatted = leads.map((l) => ({
-      ...l,
-      _id: l._id.toString(),
-      createdAt: l.createdAt.toISOString(),
-      updatedAt: l.updatedAt.toISOString(),
-      consentAt: l.consentAt ? l.consentAt.toISOString() : undefined,
-      lastSubmittedAt: l.lastSubmittedAt ? l.lastSubmittedAt.toISOString() : undefined,
-    }));
+    const matchedIds: string[] = [];
+    for (const stub of allStubs) {
+      const isMeta = Boolean(stub.fromMeta) || Boolean(metaLookup.match(stub.phone, stub.email));
+      if (isMeta) matchedIds.push(stub._id.toString());
+    }
+
+    const totalMatching = allStubs.length;
+    const fromMetaCount = matchedIds.length;
+    const effectiveTotal = onlyFromMeta ? fromMetaCount : totalMatching;
+
+    const leads = onlyFromMeta
+      ? matchedIds.length > 0
+        ? await Lead.find({ ...baseQuery, _id: { $in: matchedIds } })
+            .sort(sort)
+            .skip(skip)
+            .limit(limit)
+            .lean()
+        : []
+      : (rawPageLeads ?? []);
+
+    const formatted = leads.map((l) => {
+      const liveMatch = metaLookup.match(l.phone, l.email);
+      const isFromMeta = Boolean(l.fromMeta) || Boolean(liveMatch);
+      const metaMatch = liveMatch
+        ? {
+            metaLeadId: liveMatch.metaLeadId,
+            campaignName: liveMatch.campaignName,
+            adName: liveMatch.adName,
+            leadChannel: liveMatch.leadChannel,
+            createdTime: liveMatch.createdTime ? new Date(liveMatch.createdTime).toISOString() : null,
+          }
+        : l.metaMatch
+        ? {
+            metaLeadId: l.metaMatch.metaLeadId,
+            campaignName: l.metaMatch.campaignName ?? null,
+            adName: l.metaMatch.adName ?? null,
+            leadChannel: l.metaMatch.leadChannel ?? null,
+            createdTime: l.metaMatch.createdTime ? new Date(l.metaMatch.createdTime).toISOString() : null,
+          }
+        : undefined;
+
+      return {
+        ...l,
+        _id: l._id.toString(),
+        fromMeta: isFromMeta,
+        metaMatch,
+        createdAt: l.createdAt.toISOString(),
+        updatedAt: l.updatedAt.toISOString(),
+        consentAt: l.consentAt ? l.consentAt.toISOString() : undefined,
+        lastSubmittedAt: l.lastSubmittedAt ? l.lastSubmittedAt.toISOString() : undefined,
+      };
+    });
 
     return json({
       ok: true,
       leads: formatted,
+      counts: {
+        all: totalMatching,
+        fromMeta: fromMetaCount,
+        nonMeta: Math.max(0, totalMatching - fromMetaCount),
+      },
+      metaDbConnected: metaLookup.available,
       pagination: {
-        total,
+        total: effectiveTotal,
         page,
         limit,
-        totalPages: Math.ceil(total / limit) || 1,
+        totalPages: Math.ceil(effectiveTotal / limit) || 1,
       },
     });
   } catch (error: any) {
@@ -97,7 +151,6 @@ export async function PATCH(req: Request) {
     await dbConnect();
 
     if (all && filters) {
-      // Update all matching current filter query
       const query = buildLeadFilterQuery(filters);
       const res = await Lead.updateMany(query, { $set: { status, updatedAt: new Date() } });
       return json({ ok: true, modifiedCount: res.modifiedCount });

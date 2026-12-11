@@ -3,12 +3,10 @@ import {
   OCCUPATION_OPTIONS,
   TRADING_CAPITAL_OPTIONS,
   TRADING_EXPERIENCE_OPTIONS,
-  CAPI_STATUS_OPTIONS,
   type LeadStatus,
   type Occupation,
   type TradingCapital,
   type TradingExperience,
-  type CapiStatus,
 } from "./lead-options";
 
 export interface LeadFilterParams {
@@ -18,7 +16,7 @@ export interface LeadFilterParams {
   occupation?: string | string[];
   tradingCapital?: string | string[];
   tradingExperience?: string | string[];
-  capiStatus?: string | string[];
+  fromMeta?: boolean;
   ageMin?: number | string;
   ageMax?: number | string;
   city?: string;
@@ -179,12 +177,10 @@ export function buildLeadFilterQuery(params: LeadFilterParams): Record<string, a
   if (experiences.length === 1) query.tradingExperience = experiences[0];
   else if (experiences.length > 1) query.tradingExperience = { $in: experiences };
 
-  // 7. Meta CAPI status filter
-  const capiStatuses = toArray(params.capiStatus).filter((c): c is CapiStatus =>
-    (CAPI_STATUS_OPTIONS as readonly string[]).includes(c)
-  );
-  if (capiStatuses.length === 1) query["meta.capiStatus"] = capiStatuses[0];
-  else if (capiStatuses.length > 1) query["meta.capiStatus"] = { $in: capiStatuses };
+  // 7. From Meta filter (when filtering strictly on stored field)
+  if (params.fromMeta === true) {
+    query.fromMeta = true;
+  }
 
   // 8. Age range
   const minAge = typeof params.ageMin === "number" ? params.ageMin : parseInt(params.ageMin || "", 10);

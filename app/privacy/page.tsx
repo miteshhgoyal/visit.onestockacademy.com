@@ -37,12 +37,7 @@ export default function PrivacyPage() {
           We use your information solely to deliver session invites, provide educational materials via WhatsApp or email, respond to your queries, and coordinate live masterclass schedules. We do not sell or rent your personal data to third parties.
         </p>
 
-        <h2 className="text-lg font-bold text-white mt-6 mb-2">3. Meta Advertising &amp; Conversion Tracking</h2>
-        <p className="text-sm text-slate-300 leading-relaxed mb-4">
-          Our website utilises the Meta Pixel and Meta Conversions API to measure the effectiveness of our advertisements. When you submit our lead form, hashed, non-reversible representations of your contact information (SHA-256) are transmitted to Meta to evaluate campaign conversions.
-        </p>
-
-        <h2 className="text-lg font-bold text-white mt-6 mb-2">4. Contact Us</h2>
+        <h2 className="text-lg font-bold text-white mt-6 mb-2">3. Contact Us</h2>
         <p className="text-sm text-slate-300 leading-relaxed mb-4">
           If you have any questions regarding this Privacy Policy or wish to request deletion of your information, please contact us at support@onestockacademy.com.
         </p>

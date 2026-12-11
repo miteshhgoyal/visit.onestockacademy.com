@@ -7,13 +7,11 @@ import mongoose from "mongoose";
 import { dbConnect } from "../lib/db";
 import { Lead } from "../lib/models/Lead";
 import { parseSourceQuery } from "../lib/source";
-import { hashPII, sha256 } from "../lib/meta/hash";
 import { hit } from "../lib/rate-limit";
 import { verifyCredentials, signAdminToken, ADMIN_COOKIE } from "../lib/admin-auth";
 import { POST as submitLead } from "../app/api/leads/route";
 import { GET as getAdminLeads } from "../app/api/admin/leads/route";
 import { PATCH as updateAdminLead } from "../app/api/admin/leads/[id]/route";
-import { POST as resendMeta } from "../app/api/admin/leads/[id]/resend-meta/route";
 import { GET as exportLeads } from "../app/api/admin/leads/export/route";
 import { GET as getStats } from "../app/api/admin/stats/route";
 
@@ -55,22 +53,6 @@ async function run() {
   assert(parseSourceQuery("?utm_source=meta&offline") === "Offline", "mixed params ?utm_source=meta&offline -> Offline");
   assert(parseSourceQuery("?foo=bar") === null, "?foo=bar -> null");
   assert(parseSourceQuery("") === null, "empty query -> null");
-
-  // ----------------------------------------------------
-  // TEST 2: Meta PII Hashing & Deduplication
-  // ----------------------------------------------------
-  console.log("\n👉 [Criterion 6] Meta Hashing & Event Deduplication");
-  const testEmail = " Test.User@Example.Com ";
-  const expectedEmailHash = sha256("test.user@example.com");
-  assert(hashPII.email(testEmail) === expectedEmailHash, "Email normalisation & SHA-256 hash");
-
-  const testPhone = "+91 98765-43210";
-  const expectedPhoneHash = sha256("919876543210");
-  assert(hashPII.phone(testPhone) === expectedPhoneHash, "Phone non-digit removal & SHA-256 hash");
-
-  const testCity = " MUMBAI ";
-  const expectedCityHash = sha256("mumbai");
-  assert(hashPII.city(testCity) === expectedCityHash, "City trim, lowercase & SHA-256 hash");
 
   // ----------------------------------------------------
   // TEST 3: In-Memory Rate Limiter
@@ -212,14 +194,13 @@ async function run() {
       source: "online",
       utm_source: "meta_ads",
       utm_campaign: "masterclass_nov",
-      fbclid: "IwAR123456789test",
     })
   );
 
   assert(validRes.status === 201, "Valid submission returns HTTP 201");
   const validJson = await validRes.json();
   assert(validJson.ok === true, "Response has ok: true");
-  assert(Boolean(validJson.eventId), "Response returns Meta eventId");
+  assert(typeof validJson.fromMeta === "boolean", "Response returns boolean fromMeta");
   assert(validJson.source === "Online", "Response returns source: Online");
 
   const savedLead = await Lead.findOne({ email: validEmail });
@@ -227,7 +208,7 @@ async function run() {
   assert(savedLead?.phone === validPhone, `Phone saved in E.164 format (${validPhone})`);
   assert(savedLead?.name === "Rohit Sharma", "Name matches");
   assert(savedLead?.city === "Mumbai", "City matches");
-  assert(savedLead?.meta?.eventId === validJson.eventId, "Meta eventId in doc matches response");
+  assert(typeof savedLead?.fromMeta === "boolean", "Lead doc has boolean fromMeta");
   assert(savedLead?.tracking?.utm_campaign === "masterclass_nov", "Tracking UTMs persisted");
 
   // ----------------------------------------------------
@@ -318,15 +299,12 @@ async function run() {
   assert(patchJson.lead?.status === "contacted", "Lead status updated to 'contacted'");
   assert(patchJson.lead?.notes?.includes("very interested"), "Lead notes updated");
 
-  // POST /api/admin/leads/:id/resend-meta
-  const resendReq = makeAdminReq(
-    `http://localhost:3000/api/admin/leads/${savedLead!._id}/resend-meta`,
-    "POST"
-  );
-  const resendRes = await resendMeta(resendReq as any, { params: Promise.resolve({ id: String(savedLead!._id) }) });
-  assert(resendRes.status === 200, "POST /api/admin/leads/:id/resend-meta returns 200");
-  const resendJson = await resendRes.json();
-  assert(Boolean(resendJson.capiStatus), "Resend-meta returns capiStatus");
+  // GET /api/admin/leads?fromMeta=true
+  const metaFilterReq = makeAdminReq("http://localhost:3000/api/admin/leads?fromMeta=true");
+  const metaFilterRes = await getAdminLeads(metaFilterReq as any);
+  assert(metaFilterRes.status === 200, "GET /api/admin/leads?fromMeta=true returns 200");
+  const metaFilterJson = await metaFilterRes.json();
+  assert(typeof metaFilterJson.counts?.fromMeta === "number", "Admin leads returns counts.fromMeta");
 
   // GET /api/admin/leads/export?format=csv
   const csvReq = makeAdminReq("http://localhost:3000/api/admin/leads/export?format=csv");

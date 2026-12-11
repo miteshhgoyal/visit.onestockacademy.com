@@ -55,6 +55,22 @@ export function metaPhoneKey(rawPhone: string): string | null {
   return digits.length > 0 ? digits : null;
 }
 
+/**
+ * Generates normalized phone key candidates (full digits + last 10 digits + 91-prefixed)
+ * so E.164 numbers (+919876543210) match both 10-digit (`9876543210`) and 12-digit (`919876543210`) keys.
+ */
+export function metaPhoneCandidates(rawPhone: string): string[] {
+  const digits = rawPhone.replace(/\D/g, "");
+  if (!digits) return [];
+  const set = new Set<string>([digits]);
+  if (digits.length > 10) {
+    set.add(digits.slice(-10));
+  } else if (digits.length === 10) {
+    set.add(`91${digits}`);
+  }
+  return Array.from(set);
+}
+
 /** Normalizes an email to its dedupe key. */
 export function metaEmailKey(rawEmail: string): string | null {
   const normalized = rawEmail.trim().toLowerCase();
@@ -96,12 +112,22 @@ export async function findExistingMetaLead(input: {
   const or: any[] = [];
   if (input.leadgenId) or.push({ leadgen_id: input.leadgenId });
   if (input.phone) {
-    const pk = metaPhoneKey(input.phone);
-    if (pk) or.push({ phoneKey: pk }, { phone: input.phone });
+    const candidates = metaPhoneCandidates(input.phone);
+    if (candidates.length > 0) {
+      or.push(
+        { phoneKey: { $in: candidates } },
+        { paidFromPhoneKeys: { $in: candidates } },
+        { phone: input.phone }
+      );
+      for (const c of candidates) {
+        if (c.length === 10) or.push({ phone: `+91${c}` });
+        else if (c.length > 10) or.push({ phone: `+${c}` });
+      }
+    }
   }
   if (input.email) {
     const ek = metaEmailKey(input.email);
-    if (ek) or.push({ emailKey: ek }, { email: input.email.toLowerCase().trim() });
+    if (ek) or.push({ emailKey: ek }, { email: ek });
   }
   if (or.length === 0) return null;
 
@@ -130,6 +156,144 @@ export async function findExistingMetaLead(input: {
     createdTime: doc.created_time ?? null,
     leadgenId: doc.leadgen_id ?? null,
   };
+}
+
+export interface MetaMatchSummary {
+  metaLeadId: string;
+  campaignName: string | null;
+  adName: string | null;
+  leadChannel: string | null;
+  createdTime: Date | null;
+}
+
+export interface MetaLeadLookup {
+  available: boolean;
+  match(phone?: string | null, email?: string | null): MetaMatchSummary | null;
+}
+
+const gMetaLookup = globalThis as unknown as {
+  _metaLookupCache?: {
+    expiresAt: number;
+    byPhone: Map<string, MetaMatchSummary>;
+    byEmail: Map<string, MetaMatchSummary>;
+  };
+};
+
+/**
+ * Loads a lightweight in-memory lookup index from the other DB's `meta_leads`
+ * collection (cached for 30s) to check whether any reception lead came from Meta.
+ * Fails open (returns `{ available: false, match: () => null }`) if Meta DB is unreachable.
+ */
+export async function getMetaLeadLookup(forceRefresh = false): Promise<MetaLeadLookup> {
+  const now = Date.now();
+  const cached = gMetaLookup._metaLookupCache;
+  if (!forceRefresh && cached && cached.expiresAt > now) {
+    return {
+      available: true,
+      match(phone?: string | null, email?: string | null) {
+        if (phone) {
+          for (const c of metaPhoneCandidates(phone)) {
+            const hit = cached.byPhone.get(c);
+            if (hit) return hit;
+          }
+        }
+        if (email) {
+          const ek = metaEmailKey(email);
+          if (ek) {
+            const hit = cached.byEmail.get(ek);
+            if (hit) return hit;
+          }
+        }
+        return null;
+      },
+    };
+  }
+
+  try {
+    const MetaLead = await getMetaLeadModel();
+    const docs = await MetaLead.find(
+      {},
+      {
+        phoneKey: 1,
+        phone: 1,
+        paidFromPhoneKeys: 1,
+        emailKey: 1,
+        email: 1,
+        campaign_name: 1,
+        ad_name: 1,
+        leadChannel: 1,
+        created_time: 1,
+      }
+    )
+      .sort({ created_time: -1 })
+      .lean<any[]>();
+
+    const byPhone = new Map<string, MetaMatchSummary>();
+    const byEmail = new Map<string, MetaMatchSummary>();
+
+    for (const d of docs) {
+      const summary: MetaMatchSummary = {
+        metaLeadId: d._id?.toString() ?? "",
+        campaignName: d.campaign_name ?? null,
+        adName: d.ad_name ?? null,
+        leadChannel: d.leadChannel ?? null,
+        createdTime: d.created_time ?? null,
+      };
+
+      const phoneInputs: string[] = [];
+      if (d.phoneKey) phoneInputs.push(String(d.phoneKey));
+      if (d.phone) phoneInputs.push(String(d.phone));
+      if (Array.isArray(d.paidFromPhoneKeys)) {
+        for (const p of d.paidFromPhoneKeys) {
+          if (p) phoneInputs.push(String(p));
+        }
+      }
+
+      for (const raw of phoneInputs) {
+        for (const c of metaPhoneCandidates(raw)) {
+          if (!byPhone.has(c)) byPhone.set(c, summary);
+        }
+      }
+
+      for (const rawEmail of [d.emailKey, d.email]) {
+        if (!rawEmail) continue;
+        const ek = metaEmailKey(String(rawEmail));
+        if (ek && !byEmail.has(ek)) byEmail.set(ek, summary);
+      }
+    }
+
+    gMetaLookup._metaLookupCache = {
+      expiresAt: now + 30_000,
+      byPhone,
+      byEmail,
+    };
+
+    return {
+      available: true,
+      match(phone?: string | null, email?: string | null) {
+        if (phone) {
+          for (const c of metaPhoneCandidates(phone)) {
+            const hit = byPhone.get(c);
+            if (hit) return hit;
+          }
+        }
+        if (email) {
+          const ek = metaEmailKey(email);
+          if (ek) {
+            const hit = byEmail.get(ek);
+            if (hit) return hit;
+          }
+        }
+        return null;
+      },
+    };
+  } catch (err) {
+    console.error("[meta-leads] Failed to build MetaLead lookup, falling back to stored flags:", err);
+    return {
+      available: false,
+      match: () => null,
+    };
+  }
 }
 
 /**

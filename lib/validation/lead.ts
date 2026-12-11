@@ -103,9 +103,6 @@ export const LeadFormSchema = z
     utm_campaign: z.string().optional(),
     utm_content: z.string().optional(),
     utm_term: z.string().optional(),
-    fbclid: z.string().optional(),
-    fbp: z.string().optional(),
-    fbc: z.string().optional(),
     referrer: z.string().optional(),
     landingUrl: z.string().optional(),
   })

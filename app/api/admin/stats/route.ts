@@ -3,12 +3,16 @@ import { Lead } from "@/lib/models/Lead";
 import { requireAdmin } from "@/lib/admin-auth";
 import { buildLeadFilterQuery, type LeadFilterParams } from "@/lib/lead-query";
 import { AGE_BUCKETS } from "@/lib/lead-options";
+import { getMetaLeadLookup } from "@/lib/meta-leads";
 import { fail, json } from "@/lib/http";
 
 export async function GET(req: Request) {
   try {
     await requireAdmin(req);
     const { searchParams } = new URL(req.url);
+
+    const onlyFromMeta =
+      searchParams.get("fromMeta") === "true" || searchParams.get("fromMeta") === "1";
 
     const filterParams: LeadFilterParams = {
       q: searchParams.get("q") || undefined,
@@ -19,7 +23,19 @@ export async function GET(req: Request) {
     };
 
     await dbConnect();
-    const matchQuery = buildLeadFilterQuery(filterParams);
+    const baseQuery = buildLeadFilterQuery(filterParams);
+    const metaLookup = await getMetaLeadLookup();
+
+    // Determine which leads match Meta DB (and also support filtering stats by onlyFromMeta)
+    const filteredStubs = await Lead.find(baseQuery, { _id: 1, phone: 1, email: 1, fromMeta: 1 }).lean();
+    const matchedIds: unknown[] = [];
+    for (const s of filteredStubs) {
+      if (Boolean(s.fromMeta) || Boolean(metaLookup.match(s.phone, s.email))) {
+        matchedIds.push(s._id);
+      }
+    }
+
+    const matchQuery = onlyFromMeta ? { ...baseQuery, _id: { $in: matchedIds } } : baseQuery;
 
     const todayStart = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
@@ -82,12 +98,6 @@ export async function GET(req: Request) {
                   total: { $sum: 1 },
                   converted: {
                     $sum: { $cond: [{ $eq: ["$status", "converted"] }, 1, 0] },
-                  },
-                  capiSent: {
-                    $sum: { $cond: [{ $eq: ["$meta.capiStatus", "sent"] }, 1, 0] },
-                  },
-                  capiFailed: {
-                    $sum: { $cond: [{ $eq: ["$meta.capiStatus", "failed"] }, 1, 0] },
                   },
                   totalDuplicates: { $sum: { $ifNull: ["$duplicateCount", 0] } },
                   avgAge: { $avg: "$age" },
@@ -169,7 +179,6 @@ export async function GET(req: Request) {
                 },
               },
             ],
-            // Cross-Tabs
             sourceXExperience: [
               {
                 $group: {
@@ -220,12 +229,14 @@ export async function GET(req: Request) {
 
     const filteredTotal = rawKpis.total || 0;
     const convertedCount = rawKpis.converted || 0;
-    const capiSent = rawKpis.capiSent || 0;
-    const capiFailed = rawKpis.capiFailed || 0;
+    const fromMetaCount = matchedIds.length;
+    const fromMetaRate =
+      filteredStubs.length > 0
+        ? Math.round((fromMetaCount / filteredStubs.length) * 1000) / 10
+        : 0;
     const totalDuplicates = rawKpis.totalDuplicates || 0;
     const avgAge = rawKpis.avgAge ? Math.round(rawKpis.avgAge * 10) / 10 : 0;
 
-    // Calculate median age from ages array
     let medianAge = 0;
     if (Array.isArray(rawKpis.ages) && rawKpis.ages.length > 0) {
       const sortedAges = [...rawKpis.ages].sort((a, b) => a - b);
@@ -238,11 +249,7 @@ export async function GET(req: Request) {
 
     const conversionRate =
       filteredTotal > 0 ? Math.round((convertedCount / filteredTotal) * 1000) / 10 : 0;
-    const capiTotalAttempts = capiSent + capiFailed;
-    const capiSuccessRate =
-      capiTotalAttempts > 0 ? Math.round((capiSent / capiTotalAttempts) * 1000) / 10 : 100;
 
-    // Time series grouping & filling
     const timeMap = new Map<string, Record<string, any>>();
     for (const item of facets.timeSeries || []) {
       const date = item._id.date;
@@ -258,7 +265,6 @@ export async function GET(req: Request) {
         entry[src] = (entry[src] || 0) + count;
         entry.Other = (entry.Other || 0) + count;
       }
-      // Also populate lowercase keys for any backward-compatible chart consumer
       if (src === "Online") entry.online = (entry.online || 0) + count;
       if (src === "Offline") entry.offline = (entry.offline || 0) + count;
       if (src === "Bootcamp") entry.bootcamp = (entry.bootcamp || 0) + count;
@@ -268,7 +274,6 @@ export async function GET(req: Request) {
 
     const timeSeries = Array.from(timeMap.values()).sort((a, b) => a.date.localeCompare(b.date));
 
-    // By Source formatted
     const bySource = (facets.bySource || []).map((s: any) => ({
       source: s._id || "No Source",
       count: s.count,
@@ -276,7 +281,6 @@ export async function GET(req: Request) {
       conversionRate: s.count > 0 ? Math.round((s.converted / s.count) * 1000) / 10 : 0,
     }));
 
-    // By Age formatted across all fixed buckets
     const ageMap = new Map<string, number>();
     for (const a of facets.byAge || []) {
       ageMap.set(a._id, a.count);
@@ -296,7 +300,8 @@ export async function GET(req: Request) {
         last30DaysLeads: globalCounts[3],
         filteredTotal,
         conversionRate,
-        capiSuccessRate,
+        fromMetaCount,
+        fromMetaRate,
         totalDuplicates,
         avgAge,
         medianAge,
